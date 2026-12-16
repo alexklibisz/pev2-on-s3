@@ -2,6 +2,9 @@ name: PR
 
 on:
   pull_request:
+  push:
+    branches:
+      - main
   schedule:
     - cron: '23 9 * * 3'
 
@@ -9,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.run_id) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
