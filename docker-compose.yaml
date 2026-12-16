@@ -34,7 +34,7 @@ services:
       PEV2_ON_S3_BUCKET_SECRET_ACCESS_KEY: seaweedfs-dev-secret
       PEV2_ON_S3_SERVER_PORT: "3000"
       PEV2_ON_S3_FRONTEND_SITE_TITLE: pev2.mysite.com
-      PEV2_ON_S3_SHOW_EXAMPLES: "false"
+      PEV2_ON_S3_SHOW_EXAMPLES: "true"
     depends_on:
       seaweedfs:
         condition: service_healthy

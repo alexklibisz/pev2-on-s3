@@ -19,7 +19,7 @@ Demo: <https://pev2-on-s3-demo.klibisz.com>
 
 ## Quick start
 
-The included `docker-compose.yaml` runs the app with SeaweedFS for local S3 storage. [`weed mini` quick start](https://github.com/seaweedfs/seaweedfs/wiki/Quick-Start-with-weed-mini)
+The included `docker-compose.yaml` runs the app with SeaweedFS for local S3 storage and enables the Examples page. The application default for examples remains `false`. [`weed mini` quick start](https://github.com/seaweedfs/seaweedfs/wiki/Quick-Start-with-weed-mini)
 
 ```bash
 docker compose up --build --wait --wait-timeout 90
@@ -56,7 +56,7 @@ All configuration is done via environment variables.
 |---|---|---|---|
 | `PEV2_ON_S3_FRONTEND_SITE_TITLE` | No | `pev2` | Site title shown in the navbar and browser tab |
 | `PEV2_ON_S3_CUSTOM_BANNER` | No | | Custom HTML banner displayed at the top of the page |
-| `PEV2_ON_S3_SHOW_EXAMPLES` | No | `false` | Set to `true` to enable the Examples page, which lists example plans from `server/examples/` |
+| `PEV2_ON_S3_SHOW_EXAMPLES` | No | `false` | Set to `true` to enable the Examples page, which lists example plans from `examples/plans/` |
 
 ## Deploying with Docker
 
@@ -122,15 +122,10 @@ Run the same plan lifecycle smoke check as CI against a disposable local stack. 
 
 The browser smoke test checks for visible Sort and Seq Scan nodes in the bundled example and in a plan saved through the HTTP API. It deletes the saved plan when finished. Use Node.js 22 or newer and matching Chrome and ChromeDriver versions. Put `chromedriver` on your PATH or set `CHROMEWEBDRIVER` to its directory. Set `CHROME_BIN` if Chrome needs an explicit binary path.
 
-Enable examples on the disposable stack before running the browser check.
+Start the supplied stack before running the browser check.
 
 ```bash
-docker compose -f docker-compose.yaml -f - up --build --wait --wait-timeout 90 <<'YAML'
-services:
-  app:
-    environment:
-      PEV2_ON_S3_SHOW_EXAMPLES: "true"
-YAML
+docker compose up --build --wait --wait-timeout 90
 node scripts/smoke-browser.mjs        # app on local port 3000
 # node scripts/smoke-browser.mjs 3001 # app on a different local port
 docker compose down
