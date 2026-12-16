@@ -19,7 +19,7 @@ jobs:
       - name: Determine release type
         id: release
         run: |
-          if [[ "${{ github.ref }}" == "refs/heads/main" ]]; then
+          if [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
             echo "is_release=true" >> $GITHUB_OUTPUT
           else
             echo "is_release=false" >> $GITHUB_OUTPUT
@@ -30,7 +30,7 @@ jobs:
         run: |
           if [[ "${{ steps.release.outputs.is_release }}" == "true" ]]; then
             APP_VERSION=$(jq -r '.version' package.json)
-            PEV2_VERSION=$(jq -r '.devDependencies.pev2' package.json | sed 's/^[^0-9]*//')
+            PEV2_VERSION=$(jq -er '.packages["node_modules/pev2"].version | select(type == "string" and length > 0)' package-lock.json)
             COMBINED_VERSION="${APP_VERSION}-${PEV2_VERSION}"
           else
             COMMIT_SHA=${{ github.sha }}
@@ -54,9 +54,10 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          flavor: latest=false
           tags: |
             type=raw,value=${{ steps.versions.outputs.combined_version }}
-            type=raw,value=latest
+            type=raw,value=latest,enable=${{ steps.release.outputs.is_release }}
 
       - name: Build and push
         uses: docker/build-push-action@v5
