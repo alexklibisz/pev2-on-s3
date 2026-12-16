@@ -1,8 +1,8 @@
 FROM node:26-alpine AS build
 
 WORKDIR /app
-COPY package.json package-lock.json* ./
-RUN npm install
+COPY package.json package-lock.json ./
+RUN npm ci
 
 COPY . .
 RUN npm run build:client
@@ -11,8 +11,8 @@ RUN npm run build:server
 FROM node:26-alpine
 
 WORKDIR /app
-COPY package.json package-lock.json* ./
-RUN npm install --omit=dev
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
 
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/client/dist ./dist/client/dist
