@@ -19,13 +19,15 @@ Demo: <https://pev2-on-s3-demo.klibisz.com>
 
 ## Quick start
 
-The included `docker-compose.yaml` runs the app with a local [MinIO](https://min.io/) instance for S3 storage:
+The included `docker-compose.yaml` runs the app with SeaweedFS for local S3 storage. [`weed mini` quick start](https://github.com/seaweedfs/seaweedfs/wiki/Quick-Start-with-weed-mini)
 
 ```bash
-docker-compose up --build
+docker compose up --build --wait --wait-timeout 90
 ```
 
 Then open [http://localhost:3000](http://localhost:3000).
+
+Both Compose stacks create a fresh `seaweedfs-data` volume and provision the local S3 credentials and bucket at startup. Existing `minio-data` volumes are left intact. There is no in-place migration, so existing MinIO plans will only appear in the new stack if you copy their objects to SeaweedFS separately.
 
 ## Configuration
 
@@ -35,7 +37,7 @@ All configuration is done via environment variables.
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
-| `PEV2_ON_S3_BUCKET_ENDPOINT` | Yes | | S3-compatible endpoint URL (e.g. `https://s3.amazonaws.com`, `http://minio:9000`) |
+| `PEV2_ON_S3_BUCKET_ENDPOINT` | Yes | | S3-compatible endpoint URL (e.g. `https://s3.amazonaws.com`, `http://seaweedfs:8333`) |
 | `PEV2_ON_S3_BUCKET_REGION` | No | `auto` | S3 bucket region |
 | `PEV2_ON_S3_BUCKET` | Yes | | S3 bucket name |
 | `PEV2_ON_S3_BUCKET_ACCESS_KEY_ID` | Yes | | S3 access key ID |
@@ -90,19 +92,17 @@ This starts three services:
 |---|---|---|
 | **dev-client** | [http://localhost:5173](http://localhost:5173) | Vite dev server with HMR |
 | **dev-server** | [http://localhost:3000](http://localhost:3000) | Express API (tsx watch) |
-| **MinIO console** | [http://localhost:9001](http://localhost:9001) | S3 storage UI (minioadmin / minioadmin) |
+| **SeaweedFS** | [http://127.0.0.1:8333](http://127.0.0.1:8333) | S3 endpoint |
 
 Your source files are bind-mounted into the containers, so edits trigger hot-reload automatically. Dependencies are installed inside a Docker volume and won't pollute your host.
 
 ### Running locally with Node.js
 
-If you prefer running Node.js on your machine, start MinIO in Docker and run the servers directly:
+If you prefer running Node.js on your machine, start SeaweedFS in Docker and run the servers directly. The checked-in `dev/.env` has settings for the local S3 endpoint.
 
 ```bash
-# Start MinIO
-npm run dev:minio
-
-# Create a dev/.env with your S3 settings, then:
+npm ci
+npm run dev:storage
 npm run dev:server   # watches for changes
 npm run dev:client   # Vite dev server (in another terminal)
 ```
@@ -112,3 +112,10 @@ The Vite dev server proxies `/api` requests to the Express server on port 3000.
 ## Health check
 
 `GET /api/health` returns `{"status":"ok"}` and can be used for container health checks or load balancer probes.
+
+Run the same plan lifecycle smoke check as CI against a disposable local stack. The script requires Bash, curl, and jq.
+
+```bash
+./scripts/smoke-api.sh        # app on local port 3000
+./scripts/smoke-api.sh 3001   # app on a different local port
+```
