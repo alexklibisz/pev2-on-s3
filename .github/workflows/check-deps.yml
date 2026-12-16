@@ -1,0 +1,342 @@
+name: Temporary npm dependency validation
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+
+jobs:
+  check-deps:
+    if: github.head_ref == 'check/deps-20261216'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    env:
+      npm_config_fetch_retries: '0'
+      npm_config_fetch_timeout: '15000'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26'
+          package-manager-cache: false
+
+      - name: Report current versions, latest versions, dist-tags, and peers
+        id: report
+        shell: bash
+        run: |
+          node --version
+          npm --version
+          baseline="$RUNNER_TEMP/npm-baseline"
+          export baseline
+          mkdir "$baseline"
+          cp package.json package-lock.json "$baseline/"
+          # npm outdated reads installed manifests. Use the committed root
+          # resolutions to report current versions without downloading tarballs.
+          node --input-type=module <<'JS'
+          import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+          import { dirname, join } from 'node:path'
+
+          const pkg = JSON.parse(readFileSync('package.json'))
+          const { packages } = JSON.parse(readFileSync('package-lock.json'))
+          for (const name of Object.keys({ ...pkg.dependencies, ...pkg.devDependencies })) {
+            const location = `node_modules/${name}`
+            const file = join(process.env.baseline, location, 'package.json')
+            mkdirSync(dirname(file), { recursive: true })
+            writeFileSync(file, JSON.stringify({ name, version: packages[location].version }))
+          }
+          JS
+          status=0
+          (cd "$baseline" && npm outdated --json --include=dev) > "$RUNNER_TEMP/outdated.json" || status=$?
+          cat "$RUNNER_TEMP/outdated.json"
+          test "$status" -le 1
+          jq -e 'type == "object" and (has("error") | not)' "$RUNNER_TEMP/outdated.json" >/dev/null
+
+          NPM_BIN="$(command -v npm)" node --input-type=module <<'JS'
+          import { readFileSync, realpathSync, writeFileSync } from 'node:fs'
+          import { createRequire } from 'node:module'
+          import { join } from 'node:path'
+
+          const { prerelease, rsort, valid } = createRequire(realpathSync(process.env.NPM_BIN))('semver')
+          const pkg = JSON.parse(readFileSync('package.json'))
+          const { packages } = JSON.parse(readFileSync('package-lock.json'))
+          const outdated = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, 'outdated.json')))
+          const direct = { ...pkg.dependencies, ...pkg.devDependencies }
+          const names = [...Object.keys(direct).sort(), 'node']
+          const report = await Promise.all(names.map(async (name) => {
+            const res = await fetch(`https://registry.npmjs.org/${encodeURIComponent(name)}`, {
+              headers: { accept: 'application/vnd.npm.install-v1+json' },
+              signal: AbortSignal.timeout(15000),
+            })
+            if (!res.ok) throw new Error(`${name} registry metadata: HTTP ${res.status}`)
+            const { versions, 'dist-tags': tags } = await res.json()
+            const latest = tags.latest
+            if (!valid(latest)) throw new Error(`${name} has an invalid latest tag: ${latest}`)
+            const stableLatest = prerelease(latest)
+              ? rsort(Object.keys(versions).filter((version) => valid(version) && !prerelease(version)))[0]
+              : latest
+            if (!stableLatest) throw new Error(`${name} has no stable release`)
+            const { peerDependencies = {}, peerDependenciesMeta = {}, engines = {} } = versions[stableLatest]
+            const current = packages[`node_modules/${name}`]?.version ?? process.versions.node
+            return {
+              name,
+              requested: direct[name],
+              current,
+              wanted: direct[name] ? outdated[name]?.wanted ?? current : undefined,
+              stableLatest,
+              'dist-tags': tags,
+              peerDependencies,
+              peerDependenciesMeta,
+              engines,
+            }
+          }))
+          console.log(JSON.stringify(report, null, 2))
+          writeFileSync(join(process.env.RUNNER_TEMP, 'direct-versions.json'), JSON.stringify(report))
+          JS
+
+      - name: Resolve and verify candidate manifests
+        id: candidate
+        env:
+          BASELINE_MANIFEST: ${{ runner.temp }}/npm-baseline/package.json
+        shell: bash
+        run: |
+          jq -r '
+            .[] | select(.requested and (.current != .stableLatest or .requested != ("^" + .stableLatest)))
+            | "\(.name)@\(.stableLatest)"
+          ' "$RUNNER_TEMP/direct-versions.json" > "$RUNNER_TEMP/updates.txt"
+          mapfile -t updates < "$RUNNER_TEMP/updates.txt"
+          npm install --package-lock-only --ignore-scripts --strict-peer-deps --prefer-dedupe \
+            --no-audit --no-fund --save-prefix='^' -- "${updates[@]}"
+
+          NPM_BIN="$(command -v npm)" node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { readFileSync, realpathSync } from 'node:fs'
+          import { createRequire } from 'node:module'
+          import { join } from 'node:path'
+
+          const Arborist = createRequire(realpathSync(process.env.NPM_BIN))('@npmcli/arborist')
+          const report = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, 'direct-versions.json')))
+          const direct = report.filter(({ requested }) => requested)
+          const names = new Set(direct.map(({ name }) => name))
+          const options = {
+            path: process.cwd(),
+            packageLockOnly: true,
+            ignoreScripts: true,
+            strictPeerDeps: true,
+            preferDedupe: true,
+            audit: false,
+            fetchRetries: 0,
+            fetchTimeout: 15000,
+          }
+          const loadTree = () => new Arborist(options).loadVirtual()
+          const nested = (tree) => [...tree.inventory.values()].filter((node) =>
+            names.has(node.name) && node.parent !== tree)
+          let tree = await loadTree()
+          const duplicates = [...new Set(nested(tree)
+            .filter((node) => node.canDedupe(true))
+            .map((node) => node.name))]
+          if (duplicates.length) {
+            console.log('Deduping nested copies of:', duplicates.join(', '))
+            await new Arborist(options).reify({ update: { names: duplicates } })
+            tree = await loadTree()
+          }
+
+          const pkg = JSON.parse(readFileSync('package.json'))
+          const lock = JSON.parse(readFileSync('package-lock.json'))
+          const baseline = JSON.parse(readFileSync(process.env.BASELINE_MANIFEST))
+          for (const group of ['dependencies', 'devDependencies']) {
+            assert.deepEqual(Object.keys(pkg[group]).sort(), Object.keys(baseline[group]).sort(), group)
+            assert.deepEqual(lock.packages[''][group], pkg[group], `Lockfile root ${group}`)
+            delete pkg[group]
+            delete baseline[group]
+          }
+          assert.deepEqual(pkg, baseline, 'Unrelated package.json fields')
+          const root = lock.packages['']
+          for (const { name, stableLatest } of direct) {
+            const group = Object.hasOwn(root.dependencies, name) ? 'dependencies' : 'devDependencies'
+            assert.equal(root[group][name], `^${stableLatest}`, name)
+            assert.equal(tree.children.get(name)?.version, stableLatest, `Root resolution of ${name}`)
+            console.log(`Verified ${group} ${name}@${stableLatest}`)
+          }
+          for (const node of tree.inventory.values()) {
+            for (const edge of node.edgesOut.values()) {
+              if (!edge.peer) continue
+              assert.ok(edge.valid, `${node.location} peer ${edge.name}@${edge.spec}: ${edge.error}`)
+              if (names.has(edge.name)) {
+                console.log(`${node.location}: peer ${edge.name}@${edge.spec} -> ${edge.to?.location ?? 'optional, absent'} (${edge.to?.version ?? '-'})`)
+              }
+            }
+          }
+          for (const node of nested(tree)) {
+            assert.ok(!node.canDedupe(true), `Dedupable copy remains at ${node.location}`)
+            const consumers = [...node.edgesIn].map(({ from, spec }) => `${from.location} (${spec})`)
+            console.log(`Required nested ${node.location}@${node.version}: ${consumers.join(', ')}`)
+          }
+          JS
+          npm ls --package-lock-only --all --json > "$RUNNER_TEMP/candidate-tree.json" || {
+            jq '{problems, error}' "$RUNNER_TEMP/candidate-tree.json"
+            exit 1
+          }
+          git diff --stat -- package.json package-lock.json
+
+      - name: Upload candidate manifests
+        id: artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-candidate-manifests
+          path: |
+            package.json
+            package-lock.json
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Audit candidate or baseline lockfile
+        if: ${{ !cancelled() && steps.report.outcome == 'success' }}
+        env:
+          CANDIDATE_OUTCOME: ${{ steps.candidate.outcome }}
+        shell: bash
+        run: |
+          if [[ "$CANDIDATE_OUTCOME" != success ]]; then
+            cd "$RUNNER_TEMP/npm-baseline"
+            echo 'Auditing the original lockfile because candidate verification failed'
+          fi
+          status=0
+          npm audit --json --package-lock-only --ignore-scripts > "$RUNNER_TEMP/npm-audit.json" || status=$?
+          jq -e '.metadata // error(.error.summary // "npm audit returned no summary")' "$RUNNER_TEMP/npm-audit.json"
+          test "$status" -le 1
+
+      - name: Build and start services
+        id: compose
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' && steps.artifact.outcome == 'success' }}
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/check-deps-compose.yml" <<'YAML'
+          services:
+            app:
+              environment:
+                PEV2_ON_S3_SHOW_EXAMPLES: "true"
+          YAML
+          docker compose -f docker-compose.yaml -f "$RUNNER_TEMP/check-deps-compose.yml" up --build --wait --wait-timeout 60
+
+      - name: Check health and API lifecycle
+        id: smoke
+        if: ${{ !cancelled() && steps.compose.outcome == 'success' }}
+        shell: bash
+        run: |
+          curl --fail --silent --show-error --max-time 10 http://127.0.0.1:3000/api/health | jq -e '.status == "ok"'
+          ./scripts/smoke-api.sh
+
+      - name: Render example and saved plan in headless Chrome
+        if: ${{ !cancelled() && steps.smoke.outcome == 'success' }}
+        shell: bash
+        run: |
+          driver=${CHROMEWEBDRIVER:+$CHROMEWEBDRIVER/chromedriver}
+          "${driver:-chromedriver}" --port=9515 --log-path="$RUNNER_TEMP/chromedriver.log" &
+          driver_pid=$!
+          trap 'kill "$driver_pid" 2>/dev/null || true' EXIT
+          for _ in {1..30}; do
+            if curl --fail --silent --max-time 1 http://127.0.0.1:9515/status >/dev/null; then
+              break
+            fi
+            sleep 0.2
+          done
+
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict'
+          import { readFileSync } from 'node:fs'
+          import { setTimeout as delay } from 'node:timers/promises'
+
+          const app = 'http://127.0.0.1:3000'
+          const driver = 'http://127.0.0.1:9515'
+          const exampleName = '01-sequential-scan'
+          const { title, plan, query } = JSON.parse(readFileSync(`examples/plans/${exampleName}.json`))
+          const expected = ['Sort', 'Seq Scan']
+          async function command(method, path, body) {
+            const res = await fetch(driver + path, {
+              method,
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify(body),
+              signal: AbortSignal.timeout(8000),
+            })
+            const { value } = await res.json()
+            assert.ok(res.ok, `${method} ${path}: ${value?.message ?? res.status}`)
+            return value
+          }
+
+          const { sessionId } = await command('POST', '/session', {
+            capabilities: {
+              alwaysMatch: {
+                browserName: 'chrome',
+                pageLoadStrategy: 'eager',
+                'goog:chromeOptions': {
+                  ...(process.env.CHROME_BIN ? { binary: process.env.CHROME_BIN } : {}),
+                  args: ['--headless=new', '--no-sandbox', '--disable-dev-shm-usage', '--window-size=1440,1000'],
+                },
+              },
+            },
+          })
+          const session = `/session/${sessionId}`
+          async function render(path) {
+            await command('POST', session + '/url', { url: app + path })
+            const deadline = Date.now() + 8000
+            let rendered
+            do {
+              rendered = await command('POST', session + '/execute/sync', {
+                script: `
+                  return {
+                    title: document.querySelector('h5')?.innerText,
+                    nodes: Array.from(document.querySelectorAll('.plan-node h4'))
+                      .filter(el => el.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
+                      .filter(el => el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0)
+                      .map(el => el.innerText.trim().replace(/\\s+/g, ' ')),
+                    alerts: Array.from(document.querySelectorAll('.alert-danger'), el => el.innerText)
+                  }
+                `,
+                args: [],
+              })
+              if (rendered.title === title && expected.every((name) => rendered.nodes.includes(name))) {
+                console.log(`${path}: rendered ${rendered.nodes.join(', ')}`)
+                return
+              }
+              await delay(200)
+            } while (Date.now() < deadline)
+            assert.fail(`${path}: expected visible ${expected.join(' and ')} nodes, got ${JSON.stringify(rendered)}`)
+          }
+
+          try {
+            await render(`/example/${exampleName}`)
+            const response = await fetch(app + '/api/plans', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ title, plan, query }),
+              signal: AbortSignal.timeout(5000),
+            })
+            assert.equal(response.status, 201, await response.clone().text())
+            const { id, deleteKey } = await response.json()
+            assert.match(id, /^[0-9a-f-]{36}$/)
+            try {
+              await render(`/plan/${id}`)
+            } finally {
+              const deleted = await fetch(app + '/api/plans/' + id, {
+                method: 'DELETE',
+                headers: { 'x-delete-key': deleteKey },
+                signal: AbortSignal.timeout(5000),
+              })
+              assert.equal(deleted.status, 204, 'Delete saved example')
+            }
+          } finally {
+            await command('DELETE', session)
+          }
+          JS
+
+      - name: Show logs on failure
+        if: failure()
+        shell: bash
+        run: |
+          docker compose logs --no-color --tail 50
+          if [[ -f "$RUNNER_TEMP/chromedriver.log" ]]; then
+            tail -50 "$RUNNER_TEMP/chromedriver.log"
+          fi
