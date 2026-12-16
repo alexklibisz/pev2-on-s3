@@ -2,21 +2,40 @@ name: PR
 
 on:
   pull_request:
+  schedule:
+    - cron: '23 9 * * 3'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
 
       - name: Start services
-        run: docker compose up --build --wait --wait-timeout 90
+        run: |
+          docker compose -f docker-compose.yaml -f - up --build --wait --wait-timeout 90 <<'YAML'
+          services:
+            app:
+              environment:
+                PEV2_ON_S3_SHOW_EXAMPLES: "true"
+          YAML
 
       - name: Test health endpoint
         run: curl --fail --max-time 10 http://127.0.0.1:3000/api/health
 
       - name: Test plan lifecycle
         run: ./scripts/smoke-api.sh
+
+      - name: Render example and saved plan in headless Chrome
+        run: node scripts/smoke-browser.mjs
 
       - name: Show service logs on failure
         if: failure()

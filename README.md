@@ -119,3 +119,19 @@ Run the same plan lifecycle smoke check as CI against a disposable local stack. 
 ./scripts/smoke-api.sh        # app on local port 3000
 ./scripts/smoke-api.sh 3001   # app on a different local port
 ```
+
+The browser smoke test checks for visible Sort and Seq Scan nodes in the bundled example and in a plan saved through the HTTP API. It deletes the saved plan when finished. Use Node.js 22 or newer and matching Chrome and ChromeDriver versions. Put `chromedriver` on your PATH or set `CHROMEWEBDRIVER` to its directory. Set `CHROME_BIN` if Chrome needs an explicit binary path.
+
+Enable examples on the disposable stack before running the browser check.
+
+```bash
+docker compose -f docker-compose.yaml -f - up --build --wait --wait-timeout 90 <<'YAML'
+services:
+  app:
+    environment:
+      PEV2_ON_S3_SHOW_EXAMPLES: "true"
+YAML
+node scripts/smoke-browser.mjs        # app on local port 3000
+# node scripts/smoke-browser.mjs 3001 # app on a different local port
+docker compose down
+```
