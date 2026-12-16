@@ -176,6 +176,8 @@ jobs:
             console.log(`Required nested ${node.location}@${node.version}: ${consumers.join(', ')}`)
           }
           JS
+          npm audit --package-lock-only --ignore-scripts --json | jq '.vulnerabilities' || true
+          npm audit fix --package-lock-only --ignore-scripts --strict-peer-deps --no-fund || npm audit --json --package-lock-only | jq '.vulnerabilities' || true
           npm ls --package-lock-only --all --json > "$RUNNER_TEMP/candidate-tree.json" || {
             jq '{problems, error}' "$RUNNER_TEMP/candidate-tree.json"
             exit 1
