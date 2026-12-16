@@ -43,7 +43,7 @@ async function smoke(endpoint) {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
       redirect: 'error',
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(path === '/session' ? 30000 : 8000),
     })
     const { value } = await res.json()
     assert.ok(res.ok, `${method} ${path}: ${value?.message ?? res.status}`)
@@ -57,7 +57,10 @@ async function smoke(endpoint) {
         pageLoadStrategy: 'eager',
         'goog:chromeOptions': {
           ...(process.env.CHROME_BIN ? { binary: process.env.CHROME_BIN } : {}),
-          args: ['--headless=new', '--disable-dev-shm-usage', '--window-size=1440,1000'],
+          args: [
+            '--headless=new', '--disable-dev-shm-usage', '--window-size=1440,1000',
+            ...(process.env.RUNNER_ENVIRONMENT === 'github-hosted' ? ['--no-sandbox'] : []),
+          ],
         },
       },
     },
