@@ -25,19 +25,23 @@ jobs:
             echo "is_release=false" >> $GITHUB_OUTPUT
           fi
 
-      - name: Extract versions
+      - name: Determine publish version
         id: versions
         run: |
           if [[ "${{ steps.release.outputs.is_release }}" == "true" ]]; then
-            APP_VERSION=$(jq -r '.version' package.json)
-            PEV2_VERSION=$(jq -er '.packages["node_modules/pev2"].version | select(type == "string" and length > 0)' package-lock.json)
-            COMBINED_VERSION="${APP_VERSION}-${PEV2_VERSION}"
+            if ! VERSION=$(jq -ers '
+              select(length == 1) | .[0].version | select(type == "string")
+              | select(test("\\A(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\z"))
+            ' package.json); then
+              echo "package.json must contain a stable X.Y.Z version" >&2
+              exit 1
+            fi
           else
             COMMIT_SHA=${{ github.sha }}
             SHORT_SHA=${COMMIT_SHA:0:8}
-            COMBINED_VERSION="branch-${SHORT_SHA}"
+            VERSION="branch-${SHORT_SHA}"
           fi
-          echo "combined_version=${COMBINED_VERSION}" >> $GITHUB_OUTPUT
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -56,7 +60,7 @@ jobs:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           flavor: latest=false
           tags: |
-            type=raw,value=${{ steps.versions.outputs.combined_version }}
+            type=raw,value=${{ steps.versions.outputs.version }}
             type=raw,value=latest,enable=${{ steps.release.outputs.is_release }}
 
       - name: Build and push
@@ -71,4 +75,4 @@ jobs:
         if: steps.release.outputs.is_release == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "v${{ steps.versions.outputs.combined_version }}" --generate-notes
+        run: gh release create "v${{ steps.versions.outputs.version }}" --generate-notes
