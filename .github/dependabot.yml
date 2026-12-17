@@ -21,6 +21,15 @@ updates:
       day: thursday
       time: "09:00"
       timezone: America/Los_Angeles
+  - package-ecosystem: docker-compose
+    directory: /dev
+    schedule:
+      interval: weekly
+      day: thursday
+      time: "09:00"
+      timezone: America/Los_Angeles
+    allow:
+      - dependency-name: node
   - package-ecosystem: github-actions
     directory: /
     schedule:
