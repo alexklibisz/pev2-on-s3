@@ -1,4 +1,4 @@
-FROM node:26-alpine AS build
+FROM node:26.15.1-alpine AS build
 
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -8,7 +8,7 @@ COPY . .
 RUN npm run build:client
 RUN npm run build:server
 
-FROM node:26-alpine
+FROM node:26.15.1-alpine
 
 WORKDIR /app
 COPY package.json package-lock.json ./
